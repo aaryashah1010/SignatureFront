@@ -23,6 +23,11 @@ export default function SigningPage() {
   const navigate = useNavigate();
   const { user, token } = useAuthStore();
   const [document, setDocument] = useState(null);
+  const [formFields, setFormFields] = useState([]);
+  const [formFieldValues, setFormFieldValues] = useState({});
+  const [savedFormFieldValues, setSavedFormFieldValues] = useState({});
+  const [formSaving, setFormSaving] = useState(false);
+  const [formFieldNotice, setFormFieldNotice] = useState("");
   const [activePage, setActivePage] = useState(1);
   // Each rendered PdfPageCanvas reports its own pixel viewport; keep them per-page
   // so we denormalize region rectangles against the correct page size.
@@ -71,6 +76,29 @@ export default function SigningPage() {
 
   useEffect(() => {
     load().finally(() => setLoading(false));
+  }, [id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setFormFields([]);
+    setFormFieldValues({});
+    setSavedFormFieldValues({});
+    setFormFieldNotice("");
+    api.get(`/documents/${id}/form-fields`)
+      .then(({ data }) => {
+        if (cancelled) return;
+        const fields = data.fields || [];
+        const initialValues = Object.fromEntries(fields.map((field) => [field.name, field.value ?? ""]));
+        setFormFields(fields);
+        setFormFieldValues(initialValues);
+        setSavedFormFieldValues(initialValues);
+      })
+      .catch((err) => {
+        if (!cancelled) setFormFieldNotice(extractApiErrorMessage(err, "Could not load editable PDF fields."));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [id]);
 
   // Point pdf.js directly at the file endpoint instead of pre-downloading the
@@ -123,6 +151,10 @@ export default function SigningPage() {
   const assignedTotal = signerRegions.length;
   const assignedSigned = signerRegions.filter((r) => r.signed).length;
   const canSubmit = assignedTotal > 0 && assignedSigned === assignedTotal;
+  const changedFormValues = Object.fromEntries(
+    Object.entries(formFieldValues).filter(([name, value]) => value !== savedFormFieldValues[name])
+  );
+  const hasUnsavedFormChanges = Object.keys(changedFormValues).length > 0;
 
   const setViewportForPage = useCallback((n, vp) => {
     setPageViewports((prev) => {
@@ -197,6 +229,28 @@ export default function SigningPage() {
 
   const markSignedThisVisit = (regionId) => {
     setSessionSignedRegionIds((prev) => new Set(prev).add(regionId));
+  };
+
+  const changeFormField = (name, value) => {
+    setFormFieldValues((previous) => ({ ...previous, [name]: value }));
+  };
+
+  const saveFormFields = async () => {
+    if (!hasUnsavedFormChanges) return true;
+    setFormSaving(true);
+    setError("");
+    try {
+      const valuesToSave = changedFormValues;
+      await api.put(`/documents/${id}/form-fields`, { values: valuesToSave });
+      setSavedFormFieldValues((previous) => ({ ...previous, ...valuesToSave }));
+      await load();
+      return true;
+    } catch (err) {
+      setError(extractApiErrorMessage(err, "Failed to save PDF form fields"));
+      return false;
+    } finally {
+      setFormSaving(false);
+    }
   };
 
   const submitSignature = async (signaturePayload) => {
@@ -302,6 +356,7 @@ export default function SigningPage() {
     setSubmitting(true);
     setError("");
     try {
+      if (!(await saveFormFields())) return;
       await api.post(`/documents/${id}/submit`);
       setSessionSignedRegionIds(new Set()); // nothing left to warn about after a real submit
       setSubmitSuccess(true);
@@ -484,6 +539,17 @@ export default function SigningPage() {
         ) : null}
 
         {/* Submit button – enabled only when all regions are signed */}
+        {formFields.length ? (
+          <button
+            className="rounded border border-indigo-500 px-3 py-1 text-sm text-indigo-200 disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={saveFormFields}
+            disabled={!hasUnsavedFormChanges || formSaving || submitting}
+            type="button"
+          >
+            {formSaving ? "Saving fields…" : hasUnsavedFormChanges ? "Save form changes" : "Form fields saved"}
+          </button>
+        ) : null}
+
         <button
           className={`ml-auto rounded px-4 py-1.5 text-sm font-medium transition-colors ${
             canSubmit
@@ -528,6 +594,9 @@ export default function SigningPage() {
               overlays={buildOverlaysForPage(n)}
               annotations={(document?.annotations || []).filter((a) => a.page_number === n)}
               readOnlyAnnotations
+              formFields={formFields.filter((field) => field.page_number === n)}
+              formValues={formFieldValues}
+              onFormFieldChange={changeFormField}
             />
           )}
         />
@@ -537,6 +606,13 @@ export default function SigningPage() {
         Green regions: click to sign.&nbsp; Amber regions: double-click to replace your signature.
         Scroll through the pages or use the "Go to page" box above to jump.
       </p>
+      {formFields.length ? (
+        <p className="mt-1 text-xs text-indigo-300">
+          Editable PDF fields are outlined in blue. Save them here or they will be saved when you submit.
+        </p>
+      ) : formFieldNotice ? (
+        <p className="mt-1 text-xs text-amber-300">{formFieldNotice}</p>
+      ) : null}
       {document?.annotations?.length ? (
         <p className="mt-1 text-xs text-slate-500">
           Highlights, drawings and comments above are notes from the admin to guide you.

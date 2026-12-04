@@ -91,6 +91,77 @@ function AnnotationOverlay({ annotation, viewport, readOnly, onClick }) {
   return null;
 }
 
+function PdfFormFieldOverlay({ field, viewport, value, onChange }) {
+  const style = {
+    left: `${field.x * viewport.width}px`,
+    top: `${field.y * viewport.height}px`,
+    width: `${field.width * viewport.width}px`,
+    height: `${field.height * viewport.height}px`
+  };
+  const baseClass = "absolute z-20 box-border rounded-sm border border-indigo-500 bg-white/95 text-slate-900 shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-400";
+
+  if (field.type === "checkbox") {
+    return (
+      <label key={field.id} className="absolute z-20 flex cursor-pointer items-center justify-center" style={style} title={field.label}>
+        <input
+          aria-label={field.label}
+          type="checkbox"
+          checked={value === field.option}
+          disabled={field.read_only}
+          onChange={(event) => onChange(field.name, event.target.checked ? field.option : "/Off")}
+          className="h-full w-full cursor-pointer accent-indigo-600 disabled:cursor-not-allowed"
+        />
+      </label>
+    );
+  }
+
+  if (field.type === "radio") {
+    return (
+      <label key={field.id} className="absolute z-20 flex cursor-pointer items-center justify-center" style={style} title={field.label}>
+        <input
+          aria-label={`${field.label}: ${field.option || "choice"}`}
+          name={`pdf-field-${field.name}`}
+          type="radio"
+          checked={value === field.option}
+          disabled={field.read_only}
+          onChange={() => onChange(field.name, field.option)}
+          className="h-full w-full cursor-pointer accent-indigo-600 disabled:cursor-not-allowed"
+        />
+      </label>
+    );
+  }
+
+  if (field.type === "select") {
+    return (
+      <select
+        key={field.id}
+        aria-label={field.label}
+        title={field.label}
+        disabled={field.read_only}
+        value={value ?? ""}
+        onChange={(event) => onChange(field.name, event.target.value)}
+        className={`${baseClass} px-1 text-xs disabled:cursor-not-allowed disabled:bg-slate-100`}
+        style={style}
+      >
+        {field.options.map((option) => (
+          <option key={`${field.name}-${option.value}`} value={option.value}>{option.label}</option>
+        ))}
+      </select>
+    );
+  }
+
+  const common = {
+    "aria-label": field.label,
+    title: field.label,
+    disabled: field.read_only,
+    value: value ?? "",
+    onChange: (event) => onChange(field.name, event.target.value),
+    className: `${baseClass} px-1 text-xs disabled:cursor-not-allowed disabled:bg-slate-100`,
+    style
+  };
+  return field.type === "textarea" ? <textarea key={field.id} {...common} /> : <input key={field.id} type="text" {...common} />;
+}
+
 export default function PdfPageCanvas({
   fileUrl,
   pdfHttpHeaders,
@@ -104,7 +175,10 @@ export default function PdfPageCanvas({
   onCanvasPointerDown,
   onCanvasPointerMove,
   onCanvasPointerUp,
-  readOnlyAnnotations
+  readOnlyAnnotations,
+  formFields,
+  formValues,
+  onFormFieldChange
 }) {
   const canvasRef = useRef(null);
   const containerRef = useRef(null);
@@ -266,6 +340,16 @@ export default function PdfPageCanvas({
             </span>
           ) : null}
         </div>
+      ))}
+
+      {formFields?.map((field) => (
+        <PdfFormFieldOverlay
+          key={field.id}
+          field={field}
+          viewport={{ width: containerWidth, height: containerHeight }}
+          value={formValues?.[field.name] ?? field.value}
+          onChange={onFormFieldChange || (() => {})}
+        />
       ))}
     </div>
   );
