@@ -371,6 +371,7 @@ export default function SigningPage() {
   // Only regions signed THIS visit are ever eligible — anything from an earlier
   // visit, or already covered by a completed Submit, is never touched.
   const handleAppShellCancel = (performClose) => {
+    if (hasUnsavedFormChanges && !window.confirm("You have unsaved PDF field changes. Close without saving?")) return;
     if (sessionSignedRegionIds.size === 0) {
       performClose();
       return;
@@ -399,6 +400,16 @@ export default function SigningPage() {
     setDiscardPrompt(null);
     performClose?.();
   };
+
+  useEffect(() => {
+    if (!hasUnsavedFormChanges) return undefined;
+    const beforeUnload = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [hasUnsavedFormChanges]);
 
   // Native browser tab-close (the X on the tab, refresh, back). Browsers block
   // custom dialogs here — only their own generic "Leave site?" prompt appears —
@@ -597,6 +608,7 @@ export default function SigningPage() {
               formFields={formFields.filter((field) => field.page_number === n)}
               formValues={formFieldValues}
               onFormFieldChange={changeFormField}
+              formFieldsEditable={!saving && !formSaving && !submitting}
             />
           )}
         />

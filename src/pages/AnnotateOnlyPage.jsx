@@ -4,9 +4,12 @@ import api from "../api/client";
 import AppShell from "../components/AppShell";
 import PdfDocumentScroller from "../components/PdfDocumentScroller";
 import PdfPageCanvas from "../components/PdfPageCanvas";
+import PdfFormToolbar from "../components/PdfFormToolbar";
+import usePdfFormFields from "../hooks/usePdfFormFields";
 import { extractApiErrorMessage } from "../lib/errorMessage";
 
 const TOOLS = [
+  { value: "form", label: "Fill Form", hint: "Click a blue PDF field to type or select a value. Save includes your form changes." },
   { value: "highlight", label: "Highlight", hint: "Drag to highlight an area." },
   { value: "draw", label: "Draw", hint: "Press and drag to draw freely. Release to start a new stroke." },
   { value: "text", label: "Comment", hint: "Drag to place a comment box, then type your note." }
@@ -63,13 +66,15 @@ export default function AnnotateOnlyPage() {
   const [drawStrokes, setDrawStrokes] = useState([]);
   const [activeStroke, setActiveStroke] = useState(null);
 
-  const [tool, setTool] = useState("highlight");
+  const [tool, setTool] = useState("form");
   const [color, setColor] = useState(COLORS[0]);
   const [pendingAnnotations, setPendingAnnotations] = useState([]);
 
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const form = usePdfFormFields(null, ref);
+  const initializeForm = form.initialize;
 
   useEffect(() => {
     if (!ref) {
@@ -98,6 +103,7 @@ export default function AnnotateOnlyPage() {
         const metaRes = await api.get(`/annotate/${ref}/meta`, { timeout: REQUEST_TIMEOUT_MS });
         if (cancelled) return;
         setTotalPages(metaRes.data.total_pages || 0);
+        initializeForm(metaRes.data.fields || []);
       } catch (err) {
         if (cancelled) return;
         const isTemporary = err?.response?.status === 503;
@@ -115,7 +121,7 @@ export default function AnnotateOnlyPage() {
     return () => {
       cancelled = true;
     };
-  }, [ref]);
+  }, [ref, initializeForm]);
 
   const fileUrl = useMemo(() => {
     if (!ref) return "";
@@ -140,6 +146,7 @@ export default function AnnotateOnlyPage() {
   };
 
   const startDrag = (event, n) => {
+    if (tool === "form" || saving) return;
     const point = getPoint(event);
     if (tool === "draw") {
       if (dragPage !== null && dragPage !== n) {
@@ -248,8 +255,12 @@ export default function AnnotateOnlyPage() {
   };
 
   const save = async () => {
-    if (!pendingAnnotations.length && !drawStrokes.length) {
-      setError("Add at least one highlight, drawing or comment.");
+    if (drawStrokes.length || activeStroke) {
+      setError("Press Finish Drawing before saving your changes.");
+      return;
+    }
+    if (!pendingAnnotations.length && !drawStrokes.length && !form.hasChanges) {
+      setError("Edit a PDF field or add a highlight, drawing or comment.");
       return;
     }
     setSaving(true);
@@ -257,8 +268,10 @@ export default function AnnotateOnlyPage() {
     try {
       await api.post("/annotate/save", {
         ref,
-        annotations: pendingAnnotations.map(({ id: _id, ...rest }) => rest)
+        annotations: pendingAnnotations.map(({ id: _id, ...rest }) => rest),
+        form_field_values: form.changedValues
       });
+      form.markSaved(form.changedValues);
       setSaved(true);
       setTimeout(() => window.close(), 200);
     } catch (err) {
@@ -281,26 +294,28 @@ export default function AnnotateOnlyPage() {
       <AppShell title="Saved" hideHeader>
         <div className="mx-auto mt-24 max-w-md rounded-xl border border-emerald-700 bg-emerald-900/20 p-8 text-center">
           <h2 className="mb-2 text-xl font-semibold text-emerald-300">Saved</h2>
-          <p className="text-sm text-slate-400">Your annotations were sent back. You may close this tab now.</p>
+          <p className="text-sm text-slate-400">Your PDF changes were sent back. You may close this tab now.</p>
         </div>
       </AppShell>
     );
   }
 
   return (
-    <AppShell title="Annotate Document">
+    <AppShell title="Annotate Document" onCancel={form.confirmClose}>
       {error ? <p className="mb-3 text-red-400">{error}</p> : null}
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <button
           className="rounded bg-emerald-700 px-3 py-1 text-sm disabled:opacity-50"
           onClick={save}
-          disabled={saving}
+          disabled={saving || loading}
           type="button"
         >
           {saving ? "Saving…" : "Save"}
         </button>
       </div>
+
+      <PdfFormToolbar form={form} />
 
       <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-slate-700 bg-slate-900/50 p-2">
         <span className="text-xs uppercase tracking-wide text-slate-400">Tool</span>
@@ -373,6 +388,10 @@ export default function AnnotateOnlyPage() {
               onCanvasPointerDown={(e) => startDrag(e, n)}
               onCanvasPointerMove={(e) => moveDrag(e, n)}
               onCanvasPointerUp={(e) => endDrag(e, n)}
+              formFields={form.fields.filter((field) => field.page_number === n)}
+              formValues={form.values}
+              onFormFieldChange={form.changeField}
+              formFieldsEditable={tool === "form" && !saving}
             />
           )}
         />

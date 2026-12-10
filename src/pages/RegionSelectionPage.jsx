@@ -4,10 +4,13 @@ import api from "../api/client";
 import AppShell from "../components/AppShell";
 import PdfDocumentScroller from "../components/PdfDocumentScroller";
 import PdfPageCanvas from "../components/PdfPageCanvas";
+import PdfFormToolbar from "../components/PdfFormToolbar";
+import usePdfFormFields from "../hooks/usePdfFormFields";
 import { extractApiErrorMessage } from "../lib/errorMessage";
 import { useAuthStore } from "../store/authStore";
 
 const TOOLS = [
+  { value: "form", label: "Fill Form", hint: "Click a blue PDF field to type or select a value. Save All includes your form changes." },
   { value: "box", label: "Signature Box", hint: "Drag to mark where the signer must sign." },
   { value: "highlight", label: "Highlight", hint: "Drag to highlight an area." },
   { value: "draw", label: "Draw", hint: "Press and drag to draw freely. Release to start a new stroke." },
@@ -66,7 +69,7 @@ export default function RegionSelectionPage() {
   const [drawStrokes, setDrawStrokes] = useState([]);
   const [activeStroke, setActiveStroke] = useState(null);
 
-  const [tool, setTool] = useState("box");
+  const [tool, setTool] = useState("form");
   const [color, setColor] = useState(COLORS[0]);
 
   const [newRegions, setNewRegions] = useState([]);
@@ -78,6 +81,7 @@ export default function RegionSelectionPage() {
   // dashboard afterwards. On successful save we flip this and try to close the
   // tab; if the browser blocks the close, the screen below tells them to close it.
   const [saved, setSaved] = useState(false);
+  const form = usePdfFormFields(`/documents/${id}/form-fields`);
 
   useEffect(() => {
     async function load() {
@@ -112,14 +116,13 @@ export default function RegionSelectionPage() {
 
   // Point pdf.js directly at the file endpoint instead of pre-downloading the
   // whole PDF as a blob first — it can then stream via HTTP range requests and
-  // render the first page as soon as enough bytes arrive. Unlike the signing
-  // page, this document's underlying bytes don't change while this page is
-  // open (regions/annotations here are local state until the final Save), so
-  // no cache-busting version param is needed.
+  // render the first page as soon as enough bytes arrive. Form saves change the
+  // bytes, so version the URL after each save, just as on the signing page.
   const fileUrl = useMemo(() => {
     const base = api.defaults.baseURL || "";
-    return `${base.replace(/\/$/, "")}/documents/${id}/file`;
-  }, [id]);
+    const version = document?.final_hash || document?.status || "";
+    return `${base.replace(/\/$/, "")}/documents/${id}/file?v=${encodeURIComponent(version)}`;
+  }, [id, document?.final_hash, document?.status]);
   const pdfHttpHeaders = useMemo(
     () => (token ? { Authorization: `Bearer ${token}` } : undefined),
     [token]
@@ -145,6 +148,7 @@ export default function RegionSelectionPage() {
   };
 
   const startDrag = (event, n) => {
+    if (tool === "form" || saving || form.saving) return;
     if (tool === "box" && !selectedSigner) return;
     const point = getPoint(event);
     if (tool === "draw") {
@@ -315,13 +319,19 @@ export default function RegionSelectionPage() {
   };
 
   const submitAll = async () => {
-    if (!newRegions.length && !pendingAnnotations.length && !drawStrokes.length) {
-      setError("Add at least one signature box or annotation");
+    if (drawStrokes.length || activeStroke) {
+      setError("Press Finish Drawing before saving your changes.");
+      return;
+    }
+    if (!newRegions.length && !pendingAnnotations.length && !drawStrokes.length && !form.hasChanges) {
+      setError("Edit a PDF field or add a signature box or annotation");
       return;
     }
     setSaving(true);
     setError("");
     try {
+      const updated = await form.save();
+      if (updated) setDocument(updated);
       if (newRegions.length) {
         await api.post(`/documents/${id}/regions`, {
           regions: newRegions.map(({ id: regionId, ...rest }) => rest)
@@ -331,7 +341,7 @@ export default function RegionSelectionPage() {
         const payload = pendingAnnotations.map(({ id: tempId, ...rest }) => rest);
         await api.post(`/documents/${id}/annotations`, { annotations: payload });
       }
-      if (newRegions.length) {
+      if (newRegions.length || (updated && document?.regions?.length)) {
         try {
           await api.post(`/integration/documents/${id}/notify-prepared`);
         } catch {
@@ -422,7 +432,7 @@ export default function RegionSelectionPage() {
   }
 
   return (
-    <AppShell title="Region Selection">
+    <AppShell title="Region Selection" onCancel={form.confirmClose}>
       {saving ? (
         <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-slate-950/80">
           <div className="h-12 w-12 animate-spin rounded-full border-4 border-slate-700 border-t-emerald-500" />
@@ -454,12 +464,14 @@ export default function RegionSelectionPage() {
         <button
           className="rounded bg-emerald-700 px-3 py-1 text-sm disabled:opacity-50"
           onClick={submitAll}
-          disabled={saving}
+          disabled={saving || form.saving || form.loading}
           type="button"
         >
           {saving ? "Saving…" : "Save All"}
         </button>
       </div>
+
+      <PdfFormToolbar form={form} saveLabel="Save All" />
 
       {/* ── Tool palette ─────────────────────────────────────────── */}
       <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-slate-700 bg-slate-900/50 p-2">
@@ -553,6 +565,10 @@ export default function RegionSelectionPage() {
               onCanvasPointerDown={(e) => startDrag(e, n)}
               onCanvasPointerMove={(e) => moveDrag(e, n)}
               onCanvasPointerUp={(e) => endDrag(e, n)}
+              formFields={form.fields.filter((field) => field.page_number === n)}
+              formValues={form.values}
+              onFormFieldChange={form.changeField}
+              formFieldsEditable={tool === "form" && !saving && !form.saving}
             />
           )}
         />

@@ -35,5 +35,6 @@ jobs:
             docker compose up -d --no-build frontend
             # Fail the deployment unless the running image contains the new editor UI.
             docker compose exec -T frontend sh -lc 'grep -Rqs "Save form changes" /usr/share/nginx/html/assets'
+            docker compose exec -T frontend sh -lc 'grep -Rqs "Unsaved form changes" /usr/share/nginx/html/assets'
             docker compose ps
             echo "Frontend deployment finished."

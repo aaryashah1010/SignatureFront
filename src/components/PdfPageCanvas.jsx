@@ -91,7 +91,7 @@ function AnnotationOverlay({ annotation, viewport, readOnly, onClick }) {
   return null;
 }
 
-function PdfFormFieldOverlay({ field, viewport, value, onChange }) {
+function PdfFormFieldOverlay({ field, viewport, value, onChange, editable }) {
   const style = {
     left: `${field.x * viewport.width}px`,
     top: `${field.y * viewport.height}px`,
@@ -107,7 +107,7 @@ function PdfFormFieldOverlay({ field, viewport, value, onChange }) {
           aria-label={field.label}
           type="checkbox"
           checked={value === field.option}
-          disabled={field.read_only}
+          disabled={field.read_only || !editable}
           onChange={(event) => onChange(field.name, event.target.checked ? field.option : "/Off")}
           className="h-full w-full cursor-pointer accent-indigo-600 disabled:cursor-not-allowed"
         />
@@ -123,7 +123,7 @@ function PdfFormFieldOverlay({ field, viewport, value, onChange }) {
           name={`pdf-field-${field.name}`}
           type="radio"
           checked={value === field.option}
-          disabled={field.read_only}
+          disabled={field.read_only || !editable}
           onChange={() => onChange(field.name, field.option)}
           className="h-full w-full cursor-pointer accent-indigo-600 disabled:cursor-not-allowed"
         />
@@ -137,13 +137,14 @@ function PdfFormFieldOverlay({ field, viewport, value, onChange }) {
         key={field.id}
         aria-label={field.label}
         title={field.label}
-        disabled={field.read_only}
+        disabled={field.read_only || !editable}
         value={value ?? ""}
         onChange={(event) => onChange(field.name, event.target.value)}
         className={`${baseClass} px-1 text-xs disabled:cursor-not-allowed disabled:bg-slate-100`}
         style={style}
       >
-        {field.options.map((option) => (
+        <option value="">Select...</option>
+        {field.options.filter((option) => option.value !== "").map((option) => (
           <option key={`${field.name}-${option.value}`} value={option.value}>{option.label}</option>
         ))}
       </select>
@@ -153,7 +154,8 @@ function PdfFormFieldOverlay({ field, viewport, value, onChange }) {
   const common = {
     "aria-label": field.label,
     title: field.label,
-    disabled: field.read_only,
+    disabled: field.read_only || !editable,
+    maxLength: field.max_length || undefined,
     value: value ?? "",
     onChange: (event) => onChange(field.name, event.target.value),
     className: `${baseClass} px-1 text-xs disabled:cursor-not-allowed disabled:bg-slate-100`,
@@ -178,10 +180,13 @@ export default function PdfPageCanvas({
   readOnlyAnnotations,
   formFields,
   formValues,
-  onFormFieldChange
+  onFormFieldChange,
+  formFieldsEditable = true
 }) {
   const canvasRef = useRef(null);
   const containerRef = useRef(null);
+  const renderReadyRef = useRef(false);
+  const [pageReady, setPageReady] = useState(false);
   // Stash the latest onPageViewport in a ref so its identity churn (callback
   // recreated on every parent render) does not retrigger the render effect.
   const onPageViewportRef = useRef(onPageViewport);
@@ -191,9 +196,27 @@ export default function PdfPageCanvas({
   // Local state so annotation overlays re-render after the canvas is rasterized.
   const [renderedSize, setRenderedSize] = useState({ width: 0, height: 0 });
 
+  // Overlay coordinates must follow the displayed canvas size when it shrinks
+  // to fit the viewport, rather than the PDF's internal render resolution.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
+    const observer = new ResizeObserver(() => {
+      if (!renderReadyRef.current) return;
+      const { width, height } = canvas.getBoundingClientRect();
+      if (!width || !height) return;
+      setRenderedSize((previous) => previous.width === width && previous.height === height ? previous : { width, height });
+      onPageViewportRef.current?.({ width, height });
+    });
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     let renderTask = null;
+    renderReadyRef.current = false;
+    setPageReady(false);
 
     async function render() {
       if (!fileUrl || !canvasRef.current) return;
@@ -214,8 +237,11 @@ export default function PdfPageCanvas({
         await renderTask.promise;
 
         if (!cancelled) {
-          setRenderedSize({ width: viewport.width, height: viewport.height });
-          onPageViewportRef.current?.({ width: viewport.width, height: viewport.height });
+          renderReadyRef.current = true;
+          setPageReady(true);
+          const { width, height } = canvas.getBoundingClientRect();
+          setRenderedSize({ width, height });
+          onPageViewportRef.current?.({ width, height });
         }
       } catch (err) {
         // RenderingCancelledException is expected when we cancel in cleanup.
@@ -235,7 +261,7 @@ export default function PdfPageCanvas({
         }
       }
     };
-  }, [fileUrl, pageNumber]);
+  }, [fileUrl, pageNumber, pdfHttpHeaders]);
 
   const containerWidth = renderedSize.width;
   const containerHeight = renderedSize.height;
@@ -342,15 +368,26 @@ export default function PdfPageCanvas({
         </div>
       ))}
 
-      {formFields?.map((field) => (
-        <PdfFormFieldOverlay
-          key={field.id}
-          field={field}
-          viewport={{ width: containerWidth, height: containerHeight }}
-          value={formValues?.[field.name] ?? field.value}
-          onChange={onFormFieldChange || (() => {})}
-        />
-      ))}
+      {pageReady && containerWidth > 0 && formFields?.length ? (
+        <div
+          className={formFieldsEditable ? "" : "pointer-events-none"}
+          onMouseDown={(event) => event.stopPropagation()}
+          onMouseMove={(event) => event.stopPropagation()}
+          onMouseUp={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {formFields.map((field) => (
+            <PdfFormFieldOverlay
+              key={field.id}
+              field={field}
+              viewport={{ width: containerWidth, height: containerHeight }}
+              value={formValues?.[field.name] ?? field.value}
+              onChange={onFormFieldChange || (() => {})}
+              editable={formFieldsEditable}
+            />
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
